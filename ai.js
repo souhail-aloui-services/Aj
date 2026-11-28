@@ -131,3 +131,89 @@ function updateEntity(t,delta){
   t.eyeL.material.color.setHex(angry?0xff2020:0x550000);
   t.eyeR.material.color.setHex(angry?0xff2020:0x550000);
 }
+/* ===== تحريك الشخصية ===== */
+(function(){
+  const keys={}; let M=null;
+
+  function addLimbs(t){
+    const mat=t.group.children[0].material;
+    function limb(x,y,len,r){
+      const p=new THREE.Group(); p.position.set(x,y,0);
+      const m=new THREE.Mesh(new THREE.CylinderGeometry(r,r*.8,len,6),mat);
+      m.position.y=-len/2; p.add(m); t.group.add(p); return p;
+    }
+    t.limbs={aL:limb(-.32,1.2,.75,.06),aR:limb(.32,1.2,.75,.06),
+             lL:limb(-.12,.3,.3,.07),lR:limb(.12,.3,.3,.07)};
+    t.ph=0; t.spd=0; t.lx=t.x; t.lz=t.z; t.mh=0;
+  }
+
+  function animate(t,delta){
+    if(!t.limbs)addLimbs(t);
+    const L=t.limbs;
+    const moved=Math.hypot(t.x-t.lx,t.z-t.lz)/Math.max(delta,.001);
+    t.lx=t.x; t.lz=t.z;
+    t.spd+=(Math.min(moved,3)-t.spd)*Math.min(1,delta*6);
+    t.ph+=delta*(2+t.spd*4);
+    const s=Math.sin(t.ph), k=Math.min(t.spd,2.6)*.35;
+    L.lL.rotation.x=s*k; L.lR.rotation.x=-s*k;
+    if(t.aiState==="CHASE"||t.armsUp){
+      L.aL.rotation.x=-1.4+s*.1; L.aR.rotation.x=-1.4-s*.1;
+    }else{
+      L.aL.rotation.x=-s*k; L.aR.rotation.x=s*k;
+    }
+    t.group.position.y=Math.abs(s)*.05*Math.min(t.spd,2);
+    t.group.children[1].rotation.z=Math.sin(t.ph*.5)*.08;
+    t.group.children[0].scale.y=1+Math.sin(t.ph*.4)*.015;
+  }
+
+  function manualStep(t,delta){
+    if(keys.L)t.mh+=2.8*delta;
+    if(keys.R)t.mh-=2.8*delta;
+    const mv=keys.U?1:keys.D?-.6:0;
+    const r=resolveCollision(t.x+Math.sin(t.mh)*mv*2.5*delta,
+                             t.z+Math.cos(t.mh)*mv*2.5*delta,.3);
+    t.x=r.x; t.z=r.z;
+    t.group.position.set(t.x,0,t.z);
+    t.group.rotation.y=t.mh;
+    t.group.visible=true;
+  }
+
+  const orig=updateEntity;
+  updateEntity=function(t,delta){
+    if(t===M) manualStep(t,delta); else orig(t,delta);
+    if(!t.dead && t.group.visible) animate(t,delta);
+  };
+
+  /* واجهة التحكم */
+  const ui=document.createElement('div');
+  ui.style.cssText='position:fixed;left:8px;bottom:8px;z-index:99;display:none;grid-template-columns:repeat(3,54px);gap:5px';
+  function btn(txt,col,row,fn,hold){
+    const b=document.createElement('button');
+    b.textContent=txt;
+    b.style.cssText='height:54px;font-size:22px;border:0;border-radius:12px;background:rgba(255,255,255,.3);color:#fff;grid-column:'+col+';grid-row:'+row;
+    if(hold){
+      const on=e=>{e.preventDefault();keys[hold]=1}, off=()=>{keys[hold]=0};
+      b.addEventListener('touchstart',on,{passive:false});
+      b.addEventListener('touchend',off);b.addEventListener('touchcancel',off);
+      b.addEventListener('mousedown',on);b.addEventListener('mouseup',off);b.addEventListener('mouseleave',off);
+    }else b.onclick=fn;
+    ui.appendChild(b);
+  }
+  btn('▲',2,1,null,'U'); btn('◀',1,2,null,'L'); btn('▼',2,2,null,'D'); btn('▶',3,2,null,'R');
+  btn('✋',3,1,function(){ if(M)M.armsUp=!M.armsUp; });
+  document.body.appendChild(ui);
+
+  const tog=document.createElement('button');
+  tog.textContent='🎮';
+  tog.style.cssText='position:fixed;top:8px;right:8px;z-index:99;width:46px;height:46px;font-size:22px;border:0;border-radius:12px;background:rgba(255,255,255,.3)';
+  tog.onclick=function(){
+    if(M){M.armsUp=false;M=null;ui.style.display='none';return}
+    M=state.targets.find(x=>!x.dead)||null;
+    if(M){M.mh=M.group.rotation.y;ui.style.display='grid'}
+  };
+  document.body.appendChild(tog);
+
+  const km={i:'U',k:'D',j:'L',l:'R'};
+  addEventListener('keydown',e=>{if(km[e.key])keys[km[e.key]]=1});
+  addEventListener('keyup',e=>{if(km[e.key])keys[km[e.key]]=0});
+})();
