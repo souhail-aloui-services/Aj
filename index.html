@@ -1,1 +1,154 @@
+<!DOCTYPE html>
+<html lang="ar"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>AJ 3D</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;font-family:sans-serif;touch-action:none}
+canvas{display:block}
+#hp{position:fixed;top:10px;left:10px;width:120px;height:10px;background:#333;border-radius:5px;z-index:9}
+#hpf{height:100%;width:100%;background:#d22;border-radius:5px}
+#pad{position:fixed;right:10px;bottom:14px;z-index:9;display:grid;grid-template-columns:repeat(3,54px);gap:5px}
+#pad button{height:54px;font-size:22px;border:0;border-radius:12px;background:rgba(255,255,255,.28);color:#fff;-webkit-tap-highlight-color:transparent;user-select:none}
+#pad button.on{background:rgba(255,80,80,.6)}
+#end{position:fixed;inset:0;z-index:20;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.85);color:#f55;font-size:1.6rem;text-align:center}
+</style></head><body>
+<div id="hp"><div id="hpf"></div></div>
+<div id="pad">
+<button id="bs">🏃</button><button data-k="U">▲</button><button id="bc">🧎</button>
+<button data-k="L">◀</button><button data-k="D">▼</button><button data-k="R">▶</button>
+</div>
+<div id="end">انتهت اللعبة<br>المس الشاشة للإعادة</div>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const CONFIG={GRID_W:21,GRID_H:21,CELL:3};
+let grid=[],wallMesh=null;
+const state={posX:4.5,posZ:4.5,yaw:0,hp:100,sprinting:false,crouching:false,targets:[]};
+const raycaster=new THREE.Raycaster();
+
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x000000);
+scene.fog=new THREE.Fog(0x000000,2,22);
+const camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,.1,60);
+scene.add(camera);
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+document.body.appendChild(renderer.domElement);
+addEventListener('resize',()=>{renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix()});
+
+scene.add(new THREE.AmbientLight(0x334455,.45));
+const torch=new THREE.SpotLight(0xffffff,1.8,26,.65,.5);
+torch.position.set(0,0,0);torch.target.position.set(0,0,-1);
+camera.add(torch);camera.add(torch.target);
+
+function cellToWorld(r,c){return{x:c*CONFIG.CELL+CONFIG.CELL/2,z:r*CONFIG.CELL+CONFIG.CELL/2}}
+function spatialGrowl(g){}
+
+function genMaze(){
+  const W=CONFIG.GRID_W,H=CONFIG.GRID_H;grid=[];
+  for(let r=0;r<H;r++)grid.push(new Array(W).fill(0));
+  const st=[[1,1]];grid[1][1]=1;
+  while(st.length){
+    const[r,c]=st[st.length-1];
+    const d=[[0,2],[0,-2],[2,0],[-2,0]].filter(([a,b])=>{
+      const nr=r+a,nc=c+b;return nr>0&&nc>0&&nr<H-1&&nc<W-1&&grid[nr][nc]===0});
+    if(!d.length){st.pop();continue}
+    const[a,b]=d[Math.random()*d.length|0];
+    grid[r+a/2][c+b/2]=1;grid[r+a][c+b]=1;st.push([r+a,c+b]);
+  }
+  for(let i=0;i<25;i++){
+    grid[1+(Math.random()*(H-2)|0)][1+(Math.random()*(W-2)|0)]=1;
+  }
+}
+
+function buildWorld(){
+  const C=CONFIG.CELL,W=CONFIG.GRID_W,H=CONFIG.GRID_H;
+  const cells=[];
+  for(let r=0;r<H;r++)for(let c=0;c<W;c++)if(grid[r][c]!==1)cells.push([r,c]);
+  wallMesh=new THREE.InstancedMesh(new THREE.BoxGeometry(C,3,C),
+    new THREE.MeshStandardMaterial({color:0x3a3a48,roughness:.95}),cells.length);
+  const o=new THREE.Object3D();
+  cells.forEach(([r,c],i)=>{o.position.set(c*C+C/2,1.5,r*C+C/2);o.updateMatrix();wallMesh.setMatrixAt(i,o.matrix)});
+  wallMesh.instanceMatrix.needsUpdate=true;
+  wallMesh.computeBoundingSphere&&wallMesh.computeBoundingSphere();
+  scene.add(wallMesh);
+  const fm=new THREE.MeshStandardMaterial({color:0x1d1d24,roughness:1});
+  const fl=new THREE.Mesh(new THREE.PlaneGeometry(W*C,H*C),fm);
+  fl.rotation.x=-Math.PI/2;fl.position.set(W*C/2,0,H*C/2);scene.add(fl);
+  const ce=new THREE.Mesh(new THREE.PlaneGeometry(W*C,H*C),fm);
+  ce.rotation.x=Math.PI/2;ce.position.set(W*C/2,3,H*C/2);scene.add(ce);
+}
+
+function resolveCollision(x,z,rad){
+  const C=CONFIG.CELL,r0=Math.floor(z/C),c0=Math.floor(x/C);
+  for(let r=r0-1;r<=r0+1;r++)for(let c=c0-1;c<=c0+1;c++){
+    if(grid[r]&&grid[r][c]===1)continue;
+    const x0=c*C,x1=x0+C,z0=r*C,z1=z0+C;
+    const px=Math.max(x0,Math.min(x,x1)),pz=Math.max(z0,Math.min(z,z1));
+    let dx=x-px,dz=z-pz,d=Math.hypot(dx,dz);
+    if(d<rad){
+      if(d<1e-6){dx=x-(x0+x1)/2;dz=z-(z0+z1)/2;d=Math.hypot(dx,dz)||1}
+      const k=(rad-d)/d;x+=dx*k;z+=dz*k;
+    }
+  }
+  return{x,z};
+}
+</script>
+
+<script src="ai.js"></script>
+
+<script>
+/* ===== تحكم اللاعب ===== */
+const K={};
+document.querySelectorAll('[data-k]').forEach(b=>{
+  const k=b.dataset.k,on=e=>{e.preventDefault();K[k]=1},off=()=>{K[k]=0};
+  b.addEventListener('touchstart',on,{passive:false});
+  b.addEventListener('touchend',off);b.addEventListener('touchcancel',off);
+  b.addEventListener('mousedown',on);b.addEventListener('mouseup',off);b.addEventListener('mouseleave',off);
+});
+const bs=document.getElementById('bs'),bc=document.getElementById('bc');
+bs.onclick=()=>{state.sprinting=!state.sprinting;if(state.sprinting)state.crouching=false;bs.classList.toggle('on',state.sprinting);bc.classList.remove('on')};
+bc.onclick=()=>{state.crouching=!state.crouching;if(state.crouching)state.sprinting=false;bc.classList.toggle('on',state.crouching);bs.classList.remove('on')};
+const km={ArrowUp:'U',w:'U',ArrowDown:'D',s:'D',ArrowLeft:'L',a:'L',ArrowRight:'R',d:'R'};
+addEventListener('keydown',e=>{if(km[e.key])K[km[e.key]]=1});
+addEventListener('keyup',e=>{if(km[e.key])K[km[e.key]]=0});
+
+/* ===== بدء اللعبة ===== */
+genMaze();buildWorld();
+const names=["الظل","الهامس","الحارس"];
+let n=0;
+while(n<3){
+  const p=pickRandomFloorCell();
+  if(Math.hypot(p.r-1,p.c-1)>8){
+    createEntity(names[n],"",1,p.r,p.c);
+    const t=state.targets[n];t.aiState="IDLE";t.group.visible=true;n++;
+  }
+}
+
+const clock=new THREE.Clock(),hpf=document.getElementById('hpf'),endEl=document.getElementById('end');
+let over=false;
+endEl.onclick=()=>location.reload();
+
+function loop(){
+  requestAnimationFrame(loop);
+  const dt=Math.min(clock.getDelta(),.05);
+  if(!over){
+    if(K.L)state.yaw+=2.2*dt;
+    if(K.R)state.yaw-=2.2*dt;
+    const sp=state.sprinting?4.2:state.crouching?1.2:2.5;
+    const mv=K.U?1:K.D?-.6:0;
+    const r=resolveCollision(state.posX-Math.sin(state.yaw)*mv*sp*dt,
+                             state.posZ-Math.cos(state.yaw)*mv*sp*dt,.35);
+    state.posX=r.x;state.posZ=r.z;
+    state.targets.forEach(t=>updateEntity(t,dt));
+    hpf.style.width=state.hp+'%';
+    if(state.hp<=0){over=true;endEl.style.display='flex'}
+  }
+  camera.position.set(state.posX,state.crouching?1.0:1.6,state.posZ);
+  camera.rotation.set(0,state.yaw,0);
+  renderer.render(scene,camera);
+}
+loop();
+</script>
+</body></html>
